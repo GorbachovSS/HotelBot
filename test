@@ -1,0 +1,226 @@
+package com.example.Hotel.bot;
+
+import com.example.Hotel.Config.BotConfig;
+import lombok.AllArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.telegram.telegrambots.bots.TelegramLongPollingBot;
+import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
+import org.telegram.telegrambots.meta.api.objects.CallbackQuery;
+import org.telegram.telegrambots.meta.api.objects.Message;
+import org.telegram.telegrambots.meta.api.objects.Update;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
+import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
+import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
+
+import java.util.*;
+
+import static com.pengrad.telegrambot.utility.kotlin.extension.TelegramAwareExtensionKt.execute;
+
+@Component
+@AllArgsConstructor
+public class TelegramBot extends TelegramLongPollingBot {
+
+    // Хранение состояния пользователя
+    static Map<Long, String> userStates = new HashMap<>();
+    // Хранение данных пользователя
+    static Map<Long, Map<String, String>> userDataMap = new HashMap<>();
+
+
+    private final BotConfig botConfig;
+
+    @Override
+    public String getBotUsername() {
+        return botConfig.getBotName();
+    }
+
+    @Override
+    public String getBotToken() {
+        return botConfig.getToken();
+    }
+
+    @Override
+    public void onUpdateReceived(Update update) {
+        try {
+            if (update.hasCallbackQuery()) {
+                handleCallback(update.getCallbackQuery());
+            } else if (update.hasMessage() && update.getMessage().hasText()) {
+                handleMessage(update.getMessage());
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    // Обработка текстовых сообщений
+    private void handleMessage(Message message) {
+        Long chatId = message.getChatId();
+        String text = message.getText().trim();
+
+        String state = userStates.get(chatId);
+        Map<String, String> userData = userDataMap.getOrDefault(chatId, new HashMap<>());
+
+        if (text.equals("/start")) {
+            sendMenu(chatId);
+            userStates.remove(chatId); // сбрасываем состояние
+        } else if (state == null) {
+            sendMessage(chatId, "Нажмите /start для начала.");
+        } else {
+            // Обработка по состоянию
+            switch (state) {
+                case "WAITING_FULL_NAME":
+                    userData.put("fullName", text);
+                    userStates.put(chatId, "WAITING_PASSPORT");
+                    sendMessage(chatId, "Введите номер паспорта:");
+                    break;
+                case "WAITING_PASSPORT":
+                    userData.put("passport", text);
+                    userStates.put(chatId, "WAITING_BIRTHDATE");
+                    sendMessage(chatId, "Введите дату рождения (или дату начала проживания):");
+                    break;
+                case "WAITING_BIRTHDATE":
+                    userData.put("birthDate", text);
+                    userStates.put(chatId, "WAITING_CHECKIN_DATE");
+                    sendMessage(chatId, "Введите дату заезда:");
+                    break;
+                case "WAITING_CHECKIN_DATE":
+                    userData.put("checkInDate", text);
+                    userStates.put(chatId, "WAITING_CHECKOUT_DATE");
+                    sendMessage(chatId, "Введите дату выезда:");
+                    break;
+                case "WAITING_CHECKOUT_DATE":
+                    userData.put("checkOutDate", text);
+                    userStates.put(chatId, "ASK_ROOM_TYPE");
+                    sendRoomTypeMenu(chatId);
+                    break;
+                case "ASK_ADDITIONAL_SERVICES":
+                    // Дополнительные услуги не вводятся текстом
+                    sendMessage(chatId, "Пожалуйста, используйте кнопки для выбора дополнительных услуг.");
+                    break;
+                default:
+                    sendMessage(chatId, "Пожалуйста, следуйте инструкциям или нажмите /start.");
+            }
+        }
+        userDataMap.put(chatId, userData);
+    }
+
+    // Обработка callback-кнопок
+    private void handleCallback(CallbackQuery callbackQuery) {
+        Long chatId = callbackQuery.getMessage().getChatId();
+        String data = callbackQuery.getData();
+
+        Map<String, String> userData = userDataMap.getOrDefault(chatId, new HashMap<>());
+
+        switch (data) {
+            case "create_guest":
+                userStates.put(chatId, "WAITING_FULL_NAME");
+                sendMessage(chatId, "Пожалуйста, введите ФИО:");
+                break;
+            case "room_standard":
+            case "room_lux":
+            case "room_premium":
+                String roomType = data.substring(5); // убираем "room_"
+                userData.put("roomType", roomType);
+                userStates.put(chatId, "ASK_ADDITIONAL_SERVICES");
+                sendAdditionalServicesMenu(chatId);
+                break;
+            case "service_wifi":
+            case "service_breakfast":
+            case "service_parking":
+                String service = data.substring(8); // убираем "service_"
+                List<String> services = Arrays.asList(userData.getOrDefault("services", "").split(", "));
+                if (!services.contains(service)) {
+                    services = new ArrayList<>(services);
+                    services.add(service);
+                }
+                userData.put("services", String.join(", ", services));
+                sendMessage(chatId, "Добавлено: " + service + ". Можете выбрать еще или продолжить.");
+                sendAdditionalServicesMenu(chatId);
+                break;
+            case "finish":
+                showFinalCard(chatId, userData);
+                userStates.remove(chatId);
+                break;
+            default:
+                sendMessage(chatId, "Неизвестная команда");
+        }
+        userDataMap.put(chatId, userData);
+    }
+
+    // Отправка основного меню
+    private void sendMenu(Long chatId) {
+        String text = "Добро пожаловать! Выберите действие.";
+        sendMessage(chatId, text);
+        // Можно добавить основные кнопки или инструкции
+    }
+
+    // Меню выбора типа номера
+    private void sendRoomTypeMenu(Long chatId) {
+        List<List<InlineKeyboardButton>> buttons = new ArrayList<>();
+        buttons.add(Arrays.asList(
+                InlineKeyboardButton.builder().text("Стандарт").callbackData("room_standard").build(),
+                InlineKeyboardButton.builder().text("Люкс").callbackData("room_lux").build(),
+                InlineKeyboardButton.builder().text("Премиум").callbackData("room_premium").build()
+        ));
+        sendInlineKeyboard(chatId, "Выберите тип номера:", buttons);
+    }
+
+    // Меню дополнительных услуг
+    private void sendAdditionalServicesMenu(Long chatId) {
+        List<List<InlineKeyboardButton>> buttons = new ArrayList<>();
+        buttons.add(Collections.singletonList(
+                InlineKeyboardButton.builder().text("Wi-Fi").callbackData("service_wifi").build()
+        ));
+        buttons.add(Collections.singletonList(
+                InlineKeyboardButton.builder().text("Завтрак").callbackData("service_breakfast").build()
+        ));
+        buttons.add(Collections.singletonList(
+                InlineKeyboardButton.builder().text("Парковка").callbackData("service_parking").build()
+        ));
+        buttons.add(Collections.singletonList(
+                InlineKeyboardButton.builder().text("Завершить").callbackData("finish").build()
+        ));
+        sendInlineKeyboard(chatId, "Выберите дополнительные услуги:", buttons);
+    }
+
+    // Финальная карточка с данными
+    private void showFinalCard(Long chatId, Map<String, String> data) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Ваши данные:\n");
+        sb.append("ФИО: ").append(data.getOrDefault("fullName", "")).append("\n");
+        sb.append("Паспорт: ").append(data.getOrDefault("passport", "")).append("\n");
+        sb.append("Дата рождения: ").append(data.getOrDefault("birthDate", "")).append("\n");
+        sb.append("Дата заезда: ").append(data.getOrDefault("checkInDate", "")).append("\n");
+        sb.append("Дата выезда: ").append(data.getOrDefault("checkOutDate", "")).append("\n");
+        sb.append("Тип номера: ").append(data.getOrDefault("roomType", "")).append("\n");
+        sb.append("Дополнительные услуги: ").append(data.getOrDefault("services", "Нет")).append("\n");
+
+        sendMessage(chatId, sb.toString());
+    }
+
+    // Вспомогательные методы
+    private void sendMessage(Long chatId, String text) {
+        SendMessage message = SendMessage.builder()
+                .chatId(chatId.toString())
+                .text(text)
+                .build();
+        try {
+            execute(message);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void sendInlineKeyboard(Long chatId, String text, List<List<InlineKeyboardButton>> buttons) {
+        InlineKeyboardMarkup markup = InlineKeyboardMarkup.builder().keyboard(buttons).build();
+        SendMessage message = SendMessage.builder()
+                .chatId(chatId.toString())
+                .text(text)
+                .replyMarkup(markup)
+                .build();
+        try {
+            execute(message);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
