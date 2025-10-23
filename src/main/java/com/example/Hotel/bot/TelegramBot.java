@@ -1,7 +1,10 @@
 package com.example.Hotel.bot;
 
 import com.example.Hotel.Config.BotConfig;
+import com.example.Hotel.model.Guest;
+import com.example.Hotel.service.GuestService;
 import lombok.AllArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
@@ -14,8 +17,6 @@ import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
 
 import java.util.*;
 
-import static com.pengrad.telegrambot.utility.kotlin.extension.TelegramAwareExtensionKt.execute;
-
 @Component
 @AllArgsConstructor
 public class TelegramBot extends TelegramLongPollingBot {
@@ -26,6 +27,9 @@ public class TelegramBot extends TelegramLongPollingBot {
     static Map<Long, Map<String, Object>> userDataMap = new HashMap<>();
 
     private final BotConfig botConfig;
+
+    @Autowired
+    private GuestService guestService;  // Добавлено для сохранения в БД
 
     @Override
     public String getBotUsername() {
@@ -74,12 +78,12 @@ public class TelegramBot extends TelegramLongPollingBot {
             case "WAITING_PASSPORT":
                 userData.put("passport", text);
                 userStates.put(chatId, "WAITING_CHECK_IN");
-                sendMessage(chatId, "Дата заезда:");
+                sendMessage(chatId, "Дата заезда (в формате dd.MM.yyyy):");
                 break;
             case "WAITING_CHECK_IN":
                 userData.put("checkIn", text);
                 userStates.put(chatId, "WAITING_CHECK_OUT");
-                sendMessage(chatId, "Дата выезда:");
+                sendMessage(chatId, "Дата выезда (в формате dd.MM.yyyy):");
                 break;
             case "WAITING_CHECK_OUT":
                 userData.put("checkOut", text);
@@ -277,28 +281,37 @@ public class TelegramBot extends TelegramLongPollingBot {
             return;
         }
 
-        String fullName = (String) userData.get("fullName");
-        String passport = (String) userData.get("passport");
-        String checkIn = (String) userData.get("checkIn");
-        String checkOut = (String) userData.get("checkOut");
-        String roomType = (String) userData.get("roomType");
-        List<String> services = (List<String>) userData.get("services");
+        try {
+            String fullName = (String) userData.get("fullName");
+            String passport = (String) userData.get("passport");
+            String checkIn = (String) userData.get("checkIn");
+            String checkOut = (String) userData.get("checkOut");
+            String roomType = (String) userData.get("roomType");
+            List<String> services = (List<String>) userData.get("services");
 
-        StringBuilder card = new StringBuilder();
-        card.append("Карточка гостя:\n");
-        card.append("ФИО: ").append(fullName).append("\n");
-        card.append("Номер паспорта: ").append(passport).append("\n");
-        card.append("Дата заезда: ").append(checkIn).append("\n");
-        card.append("Дата выезда: ").append(checkOut).append("\n");
-        card.append("Тип номера: ").append(roomType).append("\n");
-        card.append("Дополнительные услуги: ");
-        if (services.isEmpty()) {
-            card.append("Без услуг");
-        } else {
-            card.append(String.join(", ", services));
+            // Сохранение в БД
+            Guest savedGuest = guestService.saveGuest(fullName, passport, checkIn, checkOut, roomType, services);
+
+            // Формирование и отправка карточки
+            StringBuilder card = new StringBuilder();
+            card.append("Карточка гостя сохранена! ID: ").append(savedGuest.getId()).append("\n");
+            card.append("ФИО: ").append(fullName).append("\n");
+            card.append("Номер паспорта: ").append(passport).append("\n");
+            card.append("Дата заезда: ").append(checkIn).append("\n");
+            card.append("Дата выезда: ").append(checkOut).append("\n");
+            card.append("Тип номера: ").append(roomType).append("\n");
+            card.append("Дополнительные услуги: ");
+            if (services.isEmpty()) {
+                card.append("Без услуг");
+            } else {
+                card.append(String.join(", ", services));
+            }
+
+            sendMessage(chatId, card.toString());
+
+        } catch (Exception e) {
+            sendMessage(chatId, "Ошибка при сохранении данных: " + e.getMessage());
         }
-
-        sendMessage(chatId, card.toString());
 
         // Очистка данных после завершения
         userStates.remove(chatId);
