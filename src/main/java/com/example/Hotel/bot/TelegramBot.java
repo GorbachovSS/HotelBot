@@ -1,8 +1,9 @@
 package com.example.Hotel.bot;
 
 import com.example.Hotel.Config.BotConfig;
-import com.example.Hotel.model.Guest;
-import com.example.Hotel.service.GuestService;
+import com.example.Hotel.model.*;
+import com.example.Hotel.repository.RoomSubtypeRepository;
+import com.example.Hotel.service.*;
 import lombok.AllArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -14,22 +15,34 @@ import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.InlineKeyboardMarkup;
 import org.telegram.telegrambots.meta.api.objects.replykeyboard.buttons.InlineKeyboardButton;
 import org.telegram.telegrambots.meta.exceptions.TelegramApiException;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @Component
 @AllArgsConstructor
 public class TelegramBot extends TelegramLongPollingBot {
 
-    // Хранение состояния пользователя
     static Map<Long, String> userStates = new HashMap<>();
-    // Хранение данных пользователя
     static Map<Long, Map<String, Object>> userDataMap = new HashMap<>();
 
     private final BotConfig botConfig;
 
     @Autowired
-    private GuestService guestService;  // Добавлено для сохранения в БД
+    private GuestService guestService;
+    @Autowired
+    private RoomService roomService;
+    @Autowired
+    private AmenityService amenityService;
+    @Autowired
+    private RoomSubtypeRepository roomSubtypeRepository;
+
+    private static final Pattern PASSPORT_PATTERN = Pattern.compile("\\d{10}");
+    private static final Pattern PHONE_PATTERN = Pattern.compile("^(\\+7|8)\\d{10}$");
+    private static final SimpleDateFormat DATE_FORMAT = new SimpleDateFormat("dd.MM.yyyy");
 
     @Override
     public String getBotUsername() {
@@ -50,11 +63,9 @@ public class TelegramBot extends TelegramLongPollingBot {
             if (text.equals("/start")) {
                 sendMenu(chatId);
             } else {
-                // Обработка ввода в зависимости от состояния
                 handleUserInput(chatId, text);
             }
         } else if (update.hasCallbackQuery()) {
-            // Обработка нажатий на кнопки
             handleCallback(update.getCallbackQuery());
         }
     }
@@ -71,24 +82,90 @@ public class TelegramBot extends TelegramLongPollingBot {
 
         switch (state) {
             case "WAITING_FULL_NAME":
+                if (text.trim().isEmpty() || !text.matches(".*[a-zA-Zа-яА-Я].*")) {
+                    sendMessage(chatId, "ФИО введено некорректно. Пример: Иванов Иван Иванович. Попробуйте снова:");
+                    return;
+                }
                 userData.put("fullName", text);
                 userStates.put(chatId, "WAITING_PASSPORT");
-                sendMessage(chatId, "Номер паспорта:");
+                sendMessage(chatId, "Номер паспорта (10 цифр):");
                 break;
             case "WAITING_PASSPORT":
+                if (!PASSPORT_PATTERN.matcher(text).matches()) {
+                    sendMessage(chatId, "Номер паспорта должен состоять из 10 цифр. Пример: 1234567890. Попробуйте снова:");
+                    return;
+                }
                 userData.put("passport", text);
+                userStates.put(chatId, "WAITING_PHONE");
+                sendMessage(chatId, "Телефон (опционально, формат: +71234567890 или 81234567890):");
+                break;
+            case "WAITING_PHONE":
+                if (!text.isEmpty() && !PHONE_PATTERN.matcher(text).matches()) {
+                    sendMessage(chatId, "Телефон введён некорректно. Пример: +71234567890 или 81234567890. Попробуйте снова:");
+                    return;
+                }
+                userData.put("phone", text.isEmpty() ? null : text);
                 userStates.put(chatId, "WAITING_CHECK_IN");
-                sendMessage(chatId, "Дата заезда (в формате dd.MM.yyyy):");
+                sendMessage(chatId, "Дата заезда. Пример(01.01.2023):");
                 break;
             case "WAITING_CHECK_IN":
+                if (!isValidDate(text)) {
+                    sendMessage(chatId, "Дата заезда введена некорректно. Пример: 01.01.2023. Попробуйте снова:");
+                    return;
+                }
                 userData.put("checkIn", text);
                 userStates.put(chatId, "WAITING_CHECK_OUT");
-                sendMessage(chatId, "Дата выезда (в формате dd.MM.yyyy):");
+                sendMessage(chatId, "Дата выезда. Пример(01.01.2023):");
                 break;
             case "WAITING_CHECK_OUT":
+                if (!isValidDate(text)) {
+                    sendMessage(chatId, "Дата выезда введена некорректно. Пример: 05.01.2023. Попробуйте снова:");
+                    return;
+                }
                 userData.put("checkOut", text);
                 userStates.put(chatId, "WAITING_ROOM_TYPE");
                 sendRoomTypeMenu(chatId);
+                break;
+            case "WAITING_ROOM_TYPE":
+                // Переотправляем меню для выбора типа комнаты
+                sendRoomTypeMenu(chatId);
+                return;
+            case "WAITING_ROOM_SUBTYPE":
+                // Переотправляем меню для подтипа (нужен roomTypeId из userData)
+                Long roomTypeId = (Long) userData.get("roomTypeId");
+                if (roomTypeId != null) {
+                    sendRoomSubtypeMenu(chatId, roomTypeId);
+                } else {
+                    sendMessage(chatId, "Ошибка состояния. Начните заново с /start.");
+                    resetUser(chatId);
+                }
+                return;
+            case "WAITING_ROOM":
+                // Переотправляем меню для номеров (нужны roomTypeId и roomSubtypeId)
+                Long rtId = (Long) userData.get("roomTypeId");
+                Long rsId = (Long) userData.get("roomSubtypeId");
+                if (rtId != null && rsId != null) {
+                    sendAvailableRoomsMenu(chatId, rtId, rsId);
+                } else {
+                    sendMessage(chatId, "Ошибка состояния. Начните заново с /start.");
+                    resetUser(chatId);
+                }
+                return;
+            case "WAITING_AMENITIES":
+                // Переотправляем меню для услуг
+                sendAmenitiesMenu(chatId);
+                return;
+            case "WAITING_SEARCH_TYPE":
+                // Переотправляем меню для типа поиска
+                sendSearchMenu(chatId);
+                return;
+            case "WAITING_SEARCH_QUERY":
+                if (text.trim().isEmpty()) {
+                    sendMessage(chatId, "Запрос не может быть пустым. Пример: Иванов или 1234567890. Попробуйте снова:");
+                    return;
+                }
+                userData.put("searchQuery", text);
+                performSearch(chatId);
                 break;
             default:
                 sendMessage(chatId, "Неизвестное состояние. Начните заново с /start");
@@ -96,8 +173,22 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
+    private void resetUser(Long chatId) {
+        userStates.remove(chatId);
+        userDataMap.remove(chatId);
+    }
+
+    private boolean isValidDate(String dateStr) {
+        try {
+            DATE_FORMAT.setLenient(false);
+            DATE_FORMAT.parse(dateStr);
+            return true;
+        } catch (ParseException e) {
+            return false;
+        }
+    }
+
     private void sendMenu(Long chatId) {
-        // Создание inline-клавиатуры с одной кнопкой
         InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
 
         InlineKeyboardButton Button1 = new InlineKeyboardButton();
@@ -125,27 +216,20 @@ public class TelegramBot extends TelegramLongPollingBot {
     }
 
     private void sendRoomTypeMenu(Long chatId) {
+        List<RoomType> types = roomService.getAllRoomTypes();
         InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
-
-        InlineKeyboardButton standard = new InlineKeyboardButton();
-        standard.setText("Стандарт");
-        standard.setCallbackData("room_standard");
-
-        InlineKeyboardButton lux = new InlineKeyboardButton();
-        lux.setText("Люкс");
-        lux.setCallbackData("room_lux");
-
-        InlineKeyboardButton premium = new InlineKeyboardButton();
-        premium.setText("Премиум");
-        premium.setCallbackData("room_premium");
-
-        List<InlineKeyboardButton> row = List.of(standard, lux, premium);
-        List<List<InlineKeyboardButton>> rows = List.of(row);
+        List<List<InlineKeyboardButton>> rows = new ArrayList<>();
+        for (RoomType type : types) {
+            InlineKeyboardButton button = new InlineKeyboardButton();
+            button.setText(type.getName());
+            button.setCallbackData("room_type_" + type.getId());
+            rows.add(List.of(button));
+        }
         keyboardMarkup.setKeyboard(rows);
 
         SendMessage message = new SendMessage();
         message.setChatId(chatId.toString());
-        message.setText("Какой номер желаете:");
+        message.setText("Пожалуйста, выберите тип комнаты:");
         message.setReplyMarkup(keyboardMarkup);
 
         try {
@@ -155,56 +239,21 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
-    private void sendServicesMenu(Long chatId) {
+    private void sendRoomSubtypeMenu(Long chatId, Long roomTypeId) {
+        List<RoomSubtype> subtypes = roomSubtypeRepository.findByRoomTypeId(roomTypeId);
         InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
-
-        InlineKeyboardButton tv = new InlineKeyboardButton();
-        tv.setText("Телевизор");
-        tv.setCallbackData("service_tv");
-
-        InlineKeyboardButton fridge = new InlineKeyboardButton();
-        fridge.setText("Холодильник");
-        fridge.setCallbackData("service_fridge");
-
-        InlineKeyboardButton ac = new InlineKeyboardButton();
-        ac.setText("Кондиционер");
-        ac.setCallbackData("service_ac");
-
-        InlineKeyboardButton singleBed = new InlineKeyboardButton();
-        singleBed.setText("Односпальная кровать");
-        singleBed.setCallbackData("service_single_bed");
-
-        InlineKeyboardButton doubleBed = new InlineKeyboardButton();
-        doubleBed.setText("Двуспальная кровать");
-        doubleBed.setCallbackData("service_double_bed");
-
-        InlineKeyboardButton cleaning = new InlineKeyboardButton();
-        cleaning.setText("Уборка номера");
-        cleaning.setCallbackData("service_cleaning");
-
-        InlineKeyboardButton iron = new InlineKeyboardButton();
-        iron.setText("Утюг");
-        iron.setCallbackData("service_iron");
-
-        InlineKeyboardButton breakfast = new InlineKeyboardButton();
-        breakfast.setText("Завтрак в постель");
-        breakfast.setCallbackData("service_breakfast");
-
-        InlineKeyboardButton noServices = new InlineKeyboardButton();
-        noServices.setText("Без услуг");
-        noServices.setCallbackData("service_no_services");
-
-        List<List<InlineKeyboardButton>> rows = List.of(
-                List.of(tv, fridge, ac),
-                List.of(singleBed, doubleBed),
-                List.of(cleaning, iron, breakfast),
-                List.of(noServices)
-        );
+        List<List<InlineKeyboardButton>> rows = new ArrayList<>();
+        for (RoomSubtype subtype : subtypes) {
+            InlineKeyboardButton button = new InlineKeyboardButton();
+            button.setText(subtype.getTypeName());  // Исправлено: getTypeName()
+            button.setCallbackData("room_subtype_" + subtype.getId());
+            rows.add(List.of(button));
+        }
         keyboardMarkup.setKeyboard(rows);
 
         SendMessage message = new SendMessage();
         message.setChatId(chatId.toString());
-        message.setText("Дополнительные услуги:");
+        message.setText("Пожалуйста, выберите подтип комнаты:");
         message.setReplyMarkup(keyboardMarkup);
 
         try {
@@ -214,16 +263,72 @@ public class TelegramBot extends TelegramLongPollingBot {
         }
     }
 
-    private void sendMoreServicesQuestion(Long chatId) {
+    private void sendAvailableRoomsMenu(Long chatId, Long roomTypeId, Long roomSubtypeId) {
+        List<Room> rooms = roomService.getAvailableRooms(roomTypeId, roomSubtypeId);
+        InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
+        List<List<InlineKeyboardButton>> rows = new ArrayList<>();
+        for (Room room : rooms) {
+            InlineKeyboardButton button = new InlineKeyboardButton();
+            button.setText("Номер " + room.getRoomNumber());
+            button.setCallbackData("room_" + room.getRoomNumber());
+            rows.add(List.of(button));
+        }
+        InlineKeyboardButton noRoomButton = new InlineKeyboardButton();
+        noRoomButton.setText("Без номера");
+        noRoomButton.setCallbackData("room_none");
+        rows.add(List.of(noRoomButton));
+        keyboardMarkup.setKeyboard(rows);
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId.toString());
+        message.setText("Пожалуйста, выберите номер:");
+        message.setReplyMarkup(keyboardMarkup);
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void sendAmenitiesMenu(Long chatId) {
+        List<Amenity> amenities = amenityService.getAllAmenities();
+        InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
+        List<List<InlineKeyboardButton>> rows = new ArrayList<>();
+        for (Amenity amenity : amenities) {
+            InlineKeyboardButton button = new InlineKeyboardButton();
+            button.setText(amenity.getName());
+            button.setCallbackData("amenity_" + amenity.getId());
+            rows.add(List.of(button));
+        }
+        InlineKeyboardButton noAmenitiesButton = new InlineKeyboardButton();
+        noAmenitiesButton.setText("Без услуг");
+        noAmenitiesButton.setCallbackData("amenity_no_amenities");
+        rows.add(List.of(noAmenitiesButton));
+        keyboardMarkup.setKeyboard(rows);
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId.toString());
+        message.setText("Пожалуйста, выберите дополнительные услуги:");
+        message.setReplyMarkup(keyboardMarkup);
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void sendMoreAmenitiesQuestion(Long chatId) {
         InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
 
         InlineKeyboardButton yes = new InlineKeyboardButton();
         yes.setText("Да");
-        yes.setCallbackData("more_services_yes");
+        yes.setCallbackData("more_amenities_yes");
 
         InlineKeyboardButton no = new InlineKeyboardButton();
         no.setText("Нет");
-        no.setCallbackData("more_services_no");
+        no.setCallbackData("more_amenities_no");
 
         List<InlineKeyboardButton> row = List.of(yes, no);
         List<List<InlineKeyboardButton>> rows = List.of(row);
@@ -232,6 +337,37 @@ public class TelegramBot extends TelegramLongPollingBot {
         SendMessage message = new SendMessage();
         message.setChatId(chatId.toString());
         message.setText("Хотите выбрать ещё одну дополнительную услугу?");
+        message.setReplyMarkup(keyboardMarkup);
+
+        try {
+            execute(message);
+        } catch (TelegramApiException e) {
+            e.printStackTrace();
+        }
+    }
+
+    private void sendSearchMenu(Long chatId) {
+        InlineKeyboardMarkup keyboardMarkup = new InlineKeyboardMarkup();
+
+        InlineKeyboardButton name = new InlineKeyboardButton();
+        name.setText("По имени");
+        name.setCallbackData("search_name");
+
+        InlineKeyboardButton passport = new InlineKeyboardButton();
+        passport.setText("По паспорту");
+        passport.setCallbackData("search_passport");
+
+        InlineKeyboardButton service = new InlineKeyboardButton();
+        service.setText("По услуге");
+        service.setCallbackData("search_service");
+
+        List<InlineKeyboardButton> row = List.of(name, passport, service);
+        List<List<InlineKeyboardButton>> rows = List.of(row);
+        keyboardMarkup.setKeyboard(rows);
+
+        SendMessage message = new SendMessage();
+        message.setChatId(chatId.toString());
+        message.setText("Пожалуйста, выберите тип поиска:");
         message.setReplyMarkup(keyboardMarkup);
 
         try {
@@ -252,77 +388,107 @@ public class TelegramBot extends TelegramLongPollingBot {
             userStates.put(chatId, "WAITING_FULL_NAME");
             sendMessage(chatId, "Пожалуйста, введите ФИО:");
         } else if ("info_guest".equals(data)) {
-            sendMessage(chatId, "Вы нажали кнопку 'Информация о госте'");
+            userStates.put(chatId, "WAITING_SEARCH_TYPE");
+            sendSearchMenu(chatId);
+        } else if (data.startsWith("room_type_")) {
+            Long roomTypeId = Long.parseLong(data.substring(10));
+            userData.put("roomTypeId", roomTypeId);
+            userStates.put(chatId, "WAITING_ROOM_SUBTYPE");
+            sendRoomSubtypeMenu(chatId, roomTypeId);
+        } else if (data.startsWith("room_subtype_")) {
+            Long roomSubtypeId = Long.parseLong(data.substring(13));
+            userData.put("roomSubtypeId", roomSubtypeId);
+            userStates.put(chatId, "WAITING_ROOM");
+            sendAvailableRoomsMenu(chatId, (Long) userData.get("roomTypeId"), roomSubtypeId);
         } else if (data.startsWith("room_")) {
-            String roomType = data.substring(5).replace("_", " ");
-            userData.put("roomType", roomType);
-            userStates.put(chatId, "WAITING_SERVICES");
-            userData.put("services", new ArrayList<String>());
-            sendServicesMenu(chatId);
-        } else if (data.startsWith("service_")) {
-            if ("service_no_services".equals(data)) {
+            String roomNumber = "room_none".equals(data) ? null : data.substring(5);
+            userData.put("roomNumber", roomNumber);
+            userStates.put(chatId, "WAITING_AMENITIES");
+            userData.put("amenityIds", new ArrayList<Long>());
+            sendAmenitiesMenu(chatId);
+        } else if (data.startsWith("amenity_")) {
+            if ("amenity_no_amenities".equals(data)) {
                 finishGuestCreation(chatId);
             } else {
-                String service = data.substring(8).replace("_", " ");
-                ((List<String>) userData.get("services")).add(service);
-                sendMoreServicesQuestion(chatId);
+                Long amenityId = Long.parseLong(data.substring(8));
+                ((List<Long>) userData.get("amenityIds")).add(amenityId);
+                sendMoreAmenitiesQuestion(chatId);
             }
-        } else if ("more_services_yes".equals(data)) {
-            sendServicesMenu(chatId);
-        } else if ("more_services_no".equals(data)) {
+        } else if ("more_amenities_yes".equals(data)) {
+            sendAmenitiesMenu(chatId);
+        } else if ("more_amenities_no".equals(data)) {
             finishGuestCreation(chatId);
+        } else if (data.startsWith("search_")) {
+            userData.put("searchType", data.substring(7));
+            userStates.put(chatId, "WAITING_SEARCH_QUERY");
+            sendMessage(chatId, "Введите запрос:");
         }
     }
 
     private void finishGuestCreation(Long chatId) {
         Map<String, Object> userData = userDataMap.get(chatId);
-        if (userData == null) {
-            sendMessage(chatId, "Ошибка: данные не найдены.");
-            return;
-        }
-
         try {
             String fullName = (String) userData.get("fullName");
             String passport = (String) userData.get("passport");
+            String phone = (String) userData.get("phone");
             String checkIn = (String) userData.get("checkIn");
             String checkOut = (String) userData.get("checkOut");
-            String roomType = (String) userData.get("roomType");
-            List<String> services = (List<String>) userData.get("services");
+            Long roomTypeId = (Long) userData.get("roomTypeId");
+            Long roomSubtypeId = (Long) userData.get("roomSubtypeId");
+            String roomNumber = (String) userData.get("roomNumber");
+            List<Long> amenityIds = (List<Long>) userData.get("amenityIds");
 
-            // Сохранение в БД
-            Guest savedGuest = guestService.saveGuest(fullName, passport, checkIn, checkOut, roomType, services);
-
-            // Формирование и отправка карточки
-            StringBuilder card = new StringBuilder();
-            card.append("Карточка гостя сохранена! ID: ").append(savedGuest.getId()).append("\n");
-            card.append("ФИО: ").append(fullName).append("\n");
-            card.append("Номер паспорта: ").append(passport).append("\n");
-            card.append("Дата заезда: ").append(checkIn).append("\n");
-            card.append("Дата выезда: ").append(checkOut).append("\n");
-            card.append("Тип номера: ").append(roomType).append("\n");
-            card.append("Дополнительные услуги: ");
-            if (services.isEmpty()) {
-                card.append("Без услуг");
-            } else {
-                card.append(String.join(", ", services));
-            }
-
-            sendMessage(chatId, card.toString());
-
+            Guest savedGuest = guestService.saveGuest(fullName, passport, phone, checkIn, checkOut, roomTypeId, roomSubtypeId, roomNumber, amenityIds);
+            String card = guestService.formatGuestCard(savedGuest);
+            sendMessage(chatId, card);
         } catch (Exception e) {
-            sendMessage(chatId, "Ошибка при сохранении данных: " + e.getMessage());
+            sendMessage(chatId, "Ошибка: " + e.getMessage());
         }
-
-        // Очистка данных после завершения
         userStates.remove(chatId);
         userDataMap.remove(chatId);
     }
+
+
+@Transactional(readOnly = true)
+    public void performSearch(Long chatId) {
+        Map<String, Object> userData = userDataMap.get(chatId);
+        String searchType = (String) userData.get("searchType");
+        String query = (String) userData.get("searchQuery");
+        List<Guest> guests = new ArrayList<>();
+        try {
+            switch (searchType) {
+                case "name":
+                    guests = guestService.findGuestsByName(query);
+                    break;
+                case "passport":
+                    guests = guestService.findGuestsByPassport(query);
+                    break;
+                case "service":
+                    guests = guestService.findGuestsByService(query);
+                    break;
+                default:
+                    sendMessage(chatId, "Неизвестный тип поиска.");
+                    return;
+            }
+            if (guests.isEmpty()) {
+                sendMessage(chatId, "Гости не найдены.");
+            } else {
+                for (Guest guest : guests) {
+                    sendMessage(chatId, guestService.formatGuestCard(guest));
+                }
+            }
+        } catch (Exception e) {
+            sendMessage(chatId, "Ошибка поиска: " + e.getMessage());
+        }
+        userStates.remove(chatId);
+        userDataMap.remove(chatId);
+    }
+
 
     private void sendMessage(Long chatId, String text) {
         SendMessage message = new SendMessage();
         message.setChatId(chatId.toString());
         message.setText(text);
-
         try {
             execute(message);
         } catch (TelegramApiException e) {

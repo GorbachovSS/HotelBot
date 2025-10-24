@@ -1,9 +1,9 @@
 package com.example.Hotel.model;
 
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import lombok.AllArgsConstructor;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -25,25 +25,37 @@ public class Guest {
     @Column(name = "passport", nullable = false)
     private String passport;
 
+    @Column(name = "phone")
+    private String phone;
+
     @Column(name = "check_in", nullable = false)
     private LocalDate checkIn;
 
     @Column(name = "check_out", nullable = false)
     private LocalDate checkOut;
 
-    @Column(name = "room_type", nullable = false)
-    private String roomType;
+    @ManyToOne
+    @JoinColumn(name = "room_type_id", nullable = false)
+    private RoomType roomType;
 
-    @Column(name = "services")
-    private String services;  // Храним как строку, разделённую запятыми (или используйте JSON)
+    @ManyToOne
+    @JoinColumn(name = "room_subtype_id", nullable = false)
+    private RoomSubtype roomSubtype;
 
-    // Конструктор для удобства
-    public Guest(String fullName, String passport, LocalDate checkIn, LocalDate checkOut, String roomType, List<String> servicesList) {
-        this.fullName = fullName;
-        this.passport = passport;
-        this.checkIn = checkIn;
-        this.checkOut = checkOut;
-        this.roomType = roomType;
-        this.services = servicesList != null ? String.join(", ", servicesList) : "Без услуг";
-    }
+    @ManyToOne
+    @JoinColumn(name = "room_id")
+    private Room room;
+
+    @ManyToMany
+    @JoinTable(
+            name = "guest_amenities",
+            joinColumns = @JoinColumn(name = "guest_id"),
+            inverseJoinColumns = @JoinColumn(name = "amenity_id")
+    )
+    private List<Amenity> amenities;
+
+    // Если Lombok не работает, раскомментируй ниже:
+    // public Long getId() { return id; }
+    // public void setId(Long id) { this.id = id; }
+    // ... и так далее для всех полей
 }
