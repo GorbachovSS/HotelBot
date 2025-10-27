@@ -1,9 +1,9 @@
 package com.example.Hotel.model;
 
 import jakarta.persistence.*;
+import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
-import lombok.AllArgsConstructor;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -46,7 +46,7 @@ public class Guest {
     @JoinColumn(name = "room_id")
     private Room room;
 
-    @ManyToMany
+    @ManyToMany(fetch = FetchType.EAGER)  // <-- Добавлено fetch = FetchType.EAGER
     @JoinTable(
             name = "guest_amenities",
             joinColumns = @JoinColumn(name = "guest_id"),

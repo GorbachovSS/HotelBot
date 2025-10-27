@@ -1,8 +1,10 @@
 package com.example.Hotel.service;
 
+import com.example.Hotel.DTO.GuestWithAmenitiesDTO;
 import com.example.Hotel.model.*;
 import com.example.Hotel.repository.*;
 import lombok.AllArgsConstructor;
+import org.hibernate.Hibernate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;  // Добавлено для поддержки транзакций и lazy loading
 
@@ -20,6 +22,7 @@ public class GuestService {
     private final RoomSubtypeRepository roomSubtypeRepository;
     private final RoomRepository roomRepository;
     private final AmenityRepository amenityRepository;
+
 
     public Guest saveGuest(String fullName, String passport, String phone, String checkIn, String checkOut, Long roomTypeId, Long roomSubtypeId, String roomNumber, List<Long> amenityIds) {
         DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd.MM.yyyy");
@@ -54,6 +57,11 @@ public class GuestService {
         return guestRepository.save(guest);
     }
 
+//    @Transactional(readOnly = true)
+//    public GuestWithAmenitiesDTO getGuestDetails(String name) {
+//        return guestRepository.findGuestWithAmenities(Long.valueOf(name));
+//    }
+
     @Transactional(readOnly = true)  // Добавлено для lazy loading amenities при поиске
     public List<Guest> findGuestsByName(String name) {
         return guestRepository.findByFullNameContainingIgnoreCase(name);
@@ -64,21 +72,41 @@ public class GuestService {
         return guestRepository.findByPassport(passport);
     }
 
-    @Transactional(readOnly = true)  // Добавлено для lazy loading amenities при поиске по ID
+    @Transactional(readOnly = true)
     public Guest findGuestById(Long id) {
-        return guestRepository.findById(id).orElse(null);
+        Guest guest = guestRepository.findById(id).orElse(null);
+        if (guest != null) {
+            Hibernate.initialize(guest.getAmenities()); // Явная инициализация коллекции amenities
+        }
+        return guest;
     }
 
-    @Transactional(readOnly = true)  // Добавлено для lazy loading amenities
-    public List<Guest> findGuestsByService(String service) {
-        return guestRepository.findByAmenitiesContaining(service);
+//    @Transactional(readOnly = true)  // Добавлено для lazy loading amenities
+//    public List<Guest> findGuestsByService(String service) {
+//        return guestRepository.findByAmenitiesContaining(service);
+//    }
+
+    @Transactional(readOnly = true)
+    public List<Guest> findGuestsByAmenityId(Long amenityId) {
+        return guestRepository.findByAmenities_Id(amenityId);  // Предполагается, что в GuestRepository есть этот метод (derived query)
     }
 
-    @Transactional(readOnly = true)  // Добавлено для lazy loading amenities при форматировании
+    @Transactional(readOnly = true)
+    public List<Guest> findGuestsWithNoAmenities() {
+        // Кастомный запрос: гости, у которых amenities пустая коллекция
+        return guestRepository.findGuestsWithNoAmenities();  // Добавьте этот метод в GuestRepository с @Query
+    }
+
+    @Transactional(readOnly = true)
     public String formatGuestCard(Guest guest) {
-        String amenitiesStr = guest.getAmenities() != null && !guest.getAmenities().isEmpty()
+        if (guest != null && guest.getAmenities() != null) {
+            Hibernate.initialize(guest.getAmenities());
+        }
+
+        String amenitiesStr = (guest != null && guest.getAmenities() != null && !guest.getAmenities().isEmpty())
                 ? guest.getAmenities().stream().map(Amenity::getName).collect(Collectors.joining(", "))
                 : "Без услуг";
+
         return "Карточка гостя:\n" +
                 "ID: " + guest.getId() + "\n" +
                 "ФИО: " + guest.getFullName() + "\n" +
@@ -91,4 +119,5 @@ public class GuestService {
                 "Номер: " + (guest.getRoom() != null ? guest.getRoom().getRoomNumber() : "Не назначен") + "\n" +
                 "Услуги: " + amenitiesStr;
     }
+
 }
